@@ -1,0 +1,70 @@
+# A release of jig for macOS and Linux, arm64 and amd64, on a v* tag:
+#   git tag v1 && git push origin v1
+# Builds from the private sources (jig, platform api/, rivet lab/) at main
+# with a read-only token from the Plenum GitHub App, signs the archives
+# (GitHub build attestation: Sigstore), and publishes them here.
+#
+# Secrets: PLENUM_APP_ID, PLENUM_APP_KEY (the App, installed on jig,
+# platform and rivet with Contents: read).
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write     # the release
+  id-token: write     # Sigstore signing
+  attestations: write # the build attestation
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.PLENUM_APP_ID }}
+          private-key: ${{ secrets.PLENUM_APP_KEY }}
+          owner: plenum-dev
+          repositories: jig,platform,rivet
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: plenum-dev/jig, path: jig, token: "${{ steps.app.outputs.token }}", persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: plenum-dev/platform, path: platform, token: "${{ steps.app.outputs.token }}", persist-credentials: false, sparse-checkout: api }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: plenum-dev/rivet, path: rivet, token: "${{ steps.app.outputs.token }}", persist-credentials: false, sparse-checkout: lab }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: "1.27.5", cache: false }
+      - name: build
+        env:
+          TAG: ${{ github.ref_name }}
+          CGO_ENABLED: "0"
+          GOWORK: "off"
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          c=$(git -C jig rev-parse HEAD)
+          mkdir -p dist
+          for p in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
+            os=${p%/*} arch=${p#*/} d=dist/jig-$os-$arch
+            mkdir -p "$d"
+            (cd jig && GOOS=$os GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w -X main.version=$TAG -X main.commit=$c" -o "../$d/jig" ./cmd/jig)
+            tar -C "$d" -czf "$d.tar.gz" jig
+          done
+          (cd dist && sha256sum jig-*.tar.gz >SHA256SUMS && cat SHA256SUMS)
+          echo "JIG_COMMIT=$c" >>"$GITHUB_ENV"
+      - id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/jig-*.tar.gz
+      - name: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" dist/attestation.sigstore.json
+          gh release create "$TAG" dist/jig-*.tar.gz dist/SHA256SUMS dist/attestation.sigstore.json \
+            --repo "$GITHUB_REPOSITORY" --title "jig $TAG" \
+            --notes "jig $TAG, built from plenum-dev/jig@$JIG_COMMIT. Install: curl -fsSL https://github.com/plenum-dev/cli/raw/main/install.sh | sh"
