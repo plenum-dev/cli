@@ -4,8 +4,8 @@
 # with a read-only token from the Plenum GitHub App, signs the archives
 # (GitHub build attestation: Sigstore), and publishes them here.
 #
-# Secrets: PLENUM_APP_ID, PLENUM_APP_KEY (the App, installed on jig,
-# platform and rivet with Contents: read).
+# Secret: PLENUM_APP_KEY, the private key of the Plenum GitHub App (installed
+# on jig, platform and rivet with Contents: read).
 name: release
 on:
   push:
@@ -22,7 +22,7 @@ jobs:
       - id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.PLENUM_APP_ID }}
+          client-id: Iv23liht2uc2hRLudpZS # the Plenum GitHub App (plenum-intake), not secret
           private-key: ${{ secrets.PLENUM_APP_KEY }}
           owner: plenum-dev
           repositories: jig,platform,rivet
